@@ -28,6 +28,12 @@ module Unbounded{
         numAck: int
     }
 
+    // Customized entry
+    // for now only consider a linear sequence of inputs
+    // format at the bottom
+    type Operation = { processor: int, op: str }
+    const INPUT: List[Operation]
+
     // state variables
     type State = {
         // maintains val_i for each processor
@@ -37,7 +43,11 @@ module Unbounded{
         // maintains message for each link
         m: Link -> Message,
         // set of crashed servers
-        crashed: Set[int]
+        crashed: Set[int],
+        // maintains history of read for each processor
+        read: int -> List[int],
+        // maintains the index of current operation
+        operationIndex: int
     }
     var state: State
 
@@ -56,7 +66,7 @@ module Unbounded{
     pure def maxLabel(a: int, b: int): int = if (a >= b) a else b
 
     // check that m is a request
-    pure def isRequest(m: Message): bool = Set("W ", "R1", "R2").contains(m.kind)
+    pure def isRequest(m: Message): bool = Set("W", "R1", "R2").contains(m.kind)
 
     // get ACK based on type of request
     pure def ackKind(m: Message): str =
@@ -70,7 +80,9 @@ module Unbounded{
             val_i: PROCESSORS.mapBy(_ => 0),
             communicate: PROCESSORS.mapBy(_ => IDLE),
             m: LINKS.mapBy(_ => EMPTY),
-            crashed: Set()
+            crashed: Set(),
+            read: PROCESSORS.mapBy(_ =>[]),
+            operationIndex: 0
         }
     }
     
@@ -78,16 +90,35 @@ module Unbounded{
     def turn(link: Link): str =
         if (state.m.get(link) == EMPTY) "my" else "his"
 
+    // check for valid input
+    pure val validInput = N > 0 and PROCESSORS.contains(WRITER) and
+        INPUT.indices().forall(index => {
+            val operation = INPUT[index]
+            PROCESSORS.contains(operation.processor) and
+                Set("W", "R", "C").contains(operation.op) and
+                (operation.op != "W" or operation.processor == WRITER)
+        })
+
+    // input finished execution when the list runs out
+    val finished = state.operationIndex == INPUT.length()
+
+    // an operation is requested when current operation[index] is it
+    def requested(i: int, kind: str): bool =
+        if (state.operationIndex < INPUT.length()) {
+            val operation = INPUT[state.operationIndex]
+            operation.processor == i and operation.op == kind
+        } else false
+
     // i can start if i is not crashed and i's communicate is IDLE
     def canStart(i: int): bool = {
         not(state.crashed.contains(i)) and state.communicate.get(i).request == EMPTY
     }
 
-    // i can write if it can start
-    def canStartW(i: int): bool = canStart(i)
+    // i can write if it can start and is requested
+    def canStartW(i: int): bool = canStart(i) and requested(i, "W")
 
-    // i can start R1 if it can start
-    def canStartR1(i: int): bool = canStart(i)
+    // i can start R1 if it can start and is requested
+    def canStartR1(i: int): bool = canStart(i) and requested(i, "R")
 
     // initialize a communicate procedure for i
     def beginCommunicate(i: int, m: Message): State = {
@@ -196,29 +227,41 @@ module Unbounded{
         // finish R1, start R2 with the read value
         state' = if (communicate.request.kind == "R1"){
             val chosen = PROCESSORS.fold(0, (best, j) => max(best, communicate.info.get(j)))
-            val update = beginCommunicate(i, {kind: "R2", label: chosen})
+            val update = {
+                ...beginCommunicate(i, {kind: "R2", label: chosen}),
+                // update history of read
+                read: state.read.set(i,state.read.get(i).append(chosen))
+            }
             // val_i could be updated during R1
             val newVal = max(chosen, state.val_i.get(i))
             update.with("val_i", state.val_i.set(i, newVal))
         } else {
             // finish W and R2, reset communicate
-            {...state, communicate: state.communicate.set(i, IDLE)}
+            {
+                ...state,
+                communicate: state.communicate.set(i, IDLE),
+                operationIndex: state.operationIndex + 1
+            }
         }
     }
 
     // Crash-stop failures. Previously sent messages remain in their slots.
     def canCrash(i: int): bool =
-        not(state.crashed.contains(i)) and state.crashed.size() < MAX_CRASHES
+        not(state.crashed.contains(i)) and state.crashed.size() < MAX_CRASHES and requested(i, "C")
 
     // crash
     action crash(i: int): bool = all {
         canCrash(i),
-        state' = state.with("crashed", state.crashed.union(Set(i))),
+        state' = {
+            ...state,
+            crashed: state.crashed.union(Set(i)),
+            operationIndex: state.operationIndex + 1
+        }
     }
 
     action disabled = all { false, state' = state }
 
-    action step = any{
+    action step = if (finished) state' = state else any{
         // send Write request
         startW,
         { // send R1 request
@@ -254,4 +297,25 @@ module Unbounded{
             } else disabled
         }
     }
+}
+
+// use: quint run Unbounded.qnt --main Input1 --max-steps=100
+// format: 
+//      INPUT= [
+            // write
+//          { processor: 1, op: "W" },
+            // crash
+//          { processor: 2, op: "C" },
+            // read
+//          { processor: 3, op: "R" }
+//      ]
+module Input1 {
+  import Unbounded(
+    INPUT= [
+        { processor: 1, op: "R" },
+        { processor: 1, op: "W" },
+        { processor: 2, op: "C" },
+        { processor: 3, op: "R" }
+    ]
+  ).*
 }
