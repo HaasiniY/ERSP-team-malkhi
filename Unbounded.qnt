@@ -30,7 +30,7 @@ module Unbounded{
 
     // Customized entry
     // for now only consider a linear sequence of inputs
-    // format at the bottom
+    // sample and use at the bottom
     type Operation = { processor: int, op: str }
     const INPUT: List[Operation]
 
@@ -262,6 +262,7 @@ module Unbounded{
     action disabled = all { false, state' = state }
 
     action step = if (finished) state' = state else any{
+        // only operations requested are allowed in the next step
         // send Write request
         startW,
         { // send R1 request
